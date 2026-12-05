@@ -1175,7 +1175,7 @@ async function fetchWikipediaTitleSummary(title) {
 function matchesSongArticle(article,title,artist = "") {
   if (!article?.extract || isWikipediaDisambiguation(article)) return false;
   const articleTitle = String(article.title || "").replace(/\s*\([^)]*\bsong\)\s*$/i,"");
-  if (canonicalTitle(articleTitle) !== canonicalTitle(title) || !/\b(song|composition|instrumental)\b/i.test(article.extract)) return false;
+  if (canonicalTitle(articleTitle) !== canonicalTitle(title) || !/\b(song|track|composition|instrumental)\b/i.test(article.extract)) return false;
   const intro = ` ${songArtistKey(article.extract)} `;
   const performer = songArtistKey(artist);
   return !performer || intro.includes(` ${performer} `);
@@ -1192,7 +1192,7 @@ function songReferenceDate(article,fallback) {
 function enrichSongStory(article,fullExtract) {
   const sections = [];
   let heading = "", rootHeading = "", paragraphs = [];
-  const relevant = /background|inspiration|writ(?:ing|ten)|composition|music|lyrics|recording|production|session|mix(?:es|ing)|arrangement|release|personnel|credit|promotional|video|development/i;
+  const relevant = /history|background|inspiration|writ(?:ing|ten)|composition|music|lyrics|recording|production|session|mix(?:es|ing)|arrangement|release|personnel|credit|promotional|video|development/i;
   const excluded = /references|notes|bibliography|external links|see also|charts|certifications|cover versions|other versions/i;
   const save = () => {
     if (!paragraphs.length || excluded.test(rootHeading) || excluded.test(heading) ||
@@ -1219,10 +1219,11 @@ function fetchSongStory(title,artist = "") {
   const key = `${canonicalTitle(title)}|${songArtistKey(artist)}`;
   if (!songStoryCache.has(key)) songStoryCache.set(key,(async () => {
     const curated = sourcedSongContext(title,artist);
+    if (curated?.offlineReady) return curated;
     let article = await fetchWikipediaTitleSummary(title).catch(() => null);
     if (!matchesSongArticle(article,title,artist)) article = await fetchWikipediaSummary(`intitle:"${title}" song ${artist ? `"${referenceArtistName(artist)}"` : ""}`).catch(() => null);
     if (!matchesSongArticle(article,title,artist)) return curated;
-    const fullExtract = await fetchWikipediaArticleText(article.pageid);
+    const fullExtract = await fetchWikipediaArticleText(article.pageid).catch(() => "");
     return enrichSongStory({...article,originalReleaseYear:curated?.originalReleaseYear || ""},fullExtract);
   })());
   return songStoryCache.get(key);
@@ -1236,8 +1237,10 @@ const SONG_THEORY_TOPICS = [
 ];
 
 function songTheoryHtml(theory = null, loading = false) {
+  if (!loading && !theory?.points?.some(Boolean)) return "";
   const rows = SONG_THEORY_TOPICS.map((topic,index) => `<div><h4>${topic.label}</h4>${theory?.points?.[index] ? `<p>${escapeHtml(theory.points[index])}</p>${theory.pointSources?.[index] ? `<a class="fine-print" href="${escapeHtml(theory.pointSources[index])}" target="_blank" rel="noreferrer">Section source ↗</a>` : ""}` : `<p class="muted">${loading ? "Finding documented musical details…" : "No sourced detail available yet."}</p>`}</div>`).join("");
-  return `<section class="report-panel song-theory-panel"><p class="eyebrow">HOW THE MUSIC WORKS</p><h3>Music theory &amp; structure</h3>${rows}${theory?.sourceUrl ? `<p class="fine-print">${escapeHtml(theory.note)} <a href="${escapeHtml(theory.sourceUrl)}" target="_blank" rel="noreferrer">Read the analysis source ↗</a></p>` : (!loading ? `<p class="fine-print">A song-specific musical analysis has not been verified for this recording.</p>` : "")}</section>`;
+  const usefulRows = loading ? rows : SONG_THEORY_TOPICS.map((topic,index) => theory?.points?.[index] ? `<div><h4>${topic.label}</h4><p>${escapeHtml(theory.points[index])}</p>${theory.pointSources?.[index] ? `<a class="fine-print" href="${escapeHtml(theory.pointSources[index])}" target="_blank" rel="noreferrer">Section source ↗</a>` : ""}</div>` : "").join("");
+  return `<section class="report-panel song-theory-panel"><p class="eyebrow">HOW THE MUSIC WORKS</p><h3>Music theory &amp; structure</h3>${usefulRows}${theory?.sourceUrl ? `<p class="fine-print">${escapeHtml(theory.note)} <a href="${escapeHtml(theory.sourceUrl)}" target="_blank" rel="noreferrer">Read the analysis source ↗</a></p>` : ""}</section>`;
 }
 
 function songTheoryFromArticle(article,title,artist) {
@@ -1266,6 +1269,8 @@ function songTheoryFromArticle(article,title,artist) {
 }
 
 function fetchSongTheory(title,artist) {
+  const researched = tuesdaysGoneReference(title,artist);
+  if (researched) return Promise.resolve(researched.theory);
   const key = `${canonicalTitle(title)}|${songArtistKey(artist)}`;
   if (!songTheoryCache.has(key)) songTheoryCache.set(key,(async () => {
     if (canonicalTitle(title) === "strawberry fields forever" && songArtistKey(artist) === "beatles") {
@@ -1309,7 +1314,36 @@ function fetchSongTheory(title,artist) {
   return songTheoryCache.get(key);
 }
 
+function tuesdaysGoneReference(title,artist) {
+  if (canonicalTitle(title) !== "tuesday s gone" || (artist && songArtistKey(artist) !== "lynyrd skynyrd")) return null;
+  const story = "https://en.wikipedia.org/wiki/Tuesday%27s_Gone";
+  const chart = "https://www.arvadaguitar.com/resources/PDFs/Tuesdays%20Gone.pdf";
+  return {
+    title:"Tuesday’s Gone",artist:"Lynyrd Skynyrd",originalReleaseYear:"1973",offlineReady:true,fullurl:story,
+    extract:[
+      "Written by Ronnie Van Zant and Allen Collins, Tuesday’s Gone is the second track on Lynyrd Skynyrd’s 1973 debut, (Pronounced ’Lĕh-’nérd ’Skin-’nérd). The studio recording runs about seven and a half minutes; a later live performance appears on One More from the Road.",
+      "The studio arrangement has an unusual lineup: Robert Nix plays drums, while producer Al Kooper supplies bass, backing vocals and Mellotron under the name Roosevelt Gook. The orchestral color is Mellotron, rather than a live string section. Gary Rossington plays lead guitar, Ed King adds guitar fills, and Billy Powell plays piano.",
+      "Reading the lyric: the train journey frames a separation, with the narrator leaving home and trying to continue after losing Tuesday. That is an interpretation of the song’s narrative, not a claim about a specific real-life woman."
+    ].join("\n\n"),
+    theory:{
+      points:[
+        "Verses alternate with the title refrain, with instrumental passages and a solo extending the form. The returning refrain gives the long arrangement a familiar point of arrival.",
+        "The chart centers on A major: the verse moves A–E–F♯m–D (I–V–vi–IV), then A–E–D. The refrain introduces G in A–G–D: a borrowed flat-seven chord. Listen for that change from the verse’s F♯ minor to the refrain’s G major.",
+        "",
+        "Piano, lead-guitar lines and Mellotron give the recording distinct layers. Listen separately for Powell’s piano, Rossington’s lead and the sustained orchestral background, instead of treating them as one guitar texture."
+      ],pointSources:[chart,chart,"",story],sourceUrl:chart,
+      note:"Harmonic interpretation of the linked chord chart; instrumentation from the recording history. Applies to the original studio arrangement, not every cover or live take.",
+      listeningPrompts:[
+        {title:"Hear the refrain change color",text:"Compare the verse’s A–E–F♯m–D with the refrain’s A–G–D. The G natural sits outside A major and gives the refrain a different harmonic pull.",sourceUrl:chart},
+        {title:"Follow the instrumental space",text:"Notice how instrumental passages separate the vocal sections. Follow the lead line through those spaces, then hear how the returning title refrain restores the vocal focus.",sourceUrl:chart}
+      ]
+    }
+  };
+}
+
 function sourcedSongContext(title,artist) {
+  const researched = tuesdaysGoneReference(title,artist);
+  if (researched) return researched;
   if (canonicalTitle(title) === "penny lane" && (!artist || songArtistKey(artist) === "beatles")) return {
     title:"Penny Lane",artist:"The Beatles",originalReleaseYear:"1967",fullurl:"https://en.wikipedia.org/wiki/Penny_Lane",extract:[
       "Penny Lane draws on Paul McCartney’s memories of Liverpool, turning familiar street scenes into a vivid musical portrait. Credited to Lennon–McCartney, it was released with Strawberry Fields Forever as a double A-side in February 1967.",

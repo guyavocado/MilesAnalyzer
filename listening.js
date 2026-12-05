@@ -127,6 +127,7 @@ function songConnectionsHtml(id) {
   const traits = traitPatterns.filter((trait) => trait.pattern.test(current.theory?.points?.join(" ") || ""));
   const similar = others.map((row) => ({row,traits:traits.filter((trait) => trait.pattern.test(row.theory?.points?.join(" ") || ""))})).filter((entry) => entry.traits.length).slice(0,4);
   const similarRows = similar.map(({row,traits}) => connectionButton(row,row.artist,`Shared documented trait: ${traits.map((trait) => trait.label).join(", ")} · ${row.artist}`)).join("");
+  if (!directRows && !sharedRows && !similarRows) return "";
   return `<section class="report-panel song-connections" data-connections-id="${escapeHtml(id)}"><p class="eyebrow">FOLLOW A MUSICAL THREAD</p><h3>Musical connections</h3><h4>Samples, remixes &amp; related recordings</h4>${directRows || `<p class="muted">No direct recording relationships were returned.</p>`}<h4>Shared musicians &amp; contributors</h4>${sharedRows || `<p class="muted">No shared credits found among the song reports explored this session.</p>`}<h4>Similar musical ideas</h4>${similarRows || `<p class="muted">No matching documented traits found among the songs explored this session.</p>`}<p class="fine-print">Shared credits and musical traits connect reports you have explored in this session. Similarity does not establish influence.</p></section>`;
 }
 function sourceConfidenceHtml({sourceUrl,story,theory,performers,owned}) {
