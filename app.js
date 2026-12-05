@@ -1160,15 +1160,37 @@ async function fetchArtistArticle(reference) {
   return fetchArtistWikipediaSummary(reference.artist.name);
 }
 
+async function fetchWikipediaData(params) {
+  try {
+    const data = await fetchJson(`https://en.wikipedia.org/w/api.php?${params}`,6000);
+    if (data.error) throw new Error("Reference API error");
+    return data;
+  } catch (_) {
+    return fetchJson(`/.netlify/functions/wikipedia?${params}`,16000);
+  }
+}
+
+function savedSongResearch(key,value) {
+  try {
+    const storageKey = "miles-song-research-v1";
+    const rows = JSON.parse(localStorage.getItem(storageKey) || "{}");
+    if (!value) return rows[key]?.value || null;
+    rows[key] = {value,savedAt:Date.now()};
+    const entries = Object.entries(rows).sort((a,b) => b[1].savedAt-a[1].savedAt).slice(0,40);
+    localStorage.setItem(storageKey,JSON.stringify(Object.fromEntries(entries)));
+  } catch (_) {}
+  return value || null;
+}
+
 async function fetchWikipediaSummary(term) {
   const params = new URLSearchParams({action:"query",generator:"search",gsrsearch:term,gsrlimit:"1",prop:"extracts|info|pageimages|pageprops",exintro:"1",exlimit:"max",explaintext:"1",inprop:"url",piprop:"thumbnail|original",pithumbsize:"900",format:"json",origin:"*"});
-  const data = await fetchJson(`https://en.wikipedia.org/w/api.php?${params}`,10000);
+  const data = await fetchWikipediaData(params);
   return Object.values(data.query?.pages || {})[0] || null;
 }
 
 async function fetchWikipediaTitleSummary(title) {
   const params = new URLSearchParams({action:"query",titles:title,redirects:"1",prop:"extracts|info|pageimages|pageprops",exintro:"1",exlimit:"max",explaintext:"1",inprop:"url",piprop:"thumbnail|original",pithumbsize:"900",format:"json",origin:"*"});
-  const data = await fetchJson(`https://en.wikipedia.org/w/api.php?${params}`,10000);
+  const data = await fetchWikipediaData(params);
   return Object.values(data.query?.pages || {})[0] || null;
 }
 
@@ -1182,6 +1204,7 @@ function matchesSongArticle(article,title,artist = "") {
 }
 function songStoryDetailsHtml(article) {
   if (!article?.storySections?.length) return "";
+  if (article.offlineReady) return `<div class="song-history-details">${article.storySections.map(section => `<h4>${escapeHtml(section.title)}</h4>${biographyParagraphs(section.text)}<a class="fine-print" href="${escapeHtml(section.sourceUrl)}" target="_blank" rel="noreferrer">${escapeHtml(section.sourceLabel || "Read source")} ↗</a>`).join("")}</div>`;
   return `<div class="song-history-details">${article.storySections.map((section) => `<h4>${escapeHtml(section.title)}</h4>${biographyParagraphs(section.text)}`).join("")}<p class="fine-print">Selected excerpts from <a href="${escapeHtml(article.fullurl)}" target="_blank" rel="noreferrer">Wikipedia</a> (CC BY-SA); see the article for citations and revision history.</p></div>`;
 }
 
@@ -1220,12 +1243,18 @@ function fetchSongStory(title,artist = "") {
   if (!songStoryCache.has(key)) songStoryCache.set(key,(async () => {
     const curated = sourcedSongContext(title,artist);
     if (curated?.offlineReady) return curated;
-    let article = await fetchWikipediaTitleSummary(title).catch(() => null);
-    if (!matchesSongArticle(article,title,artist)) article = await fetchWikipediaSummary(`intitle:"${title}" song ${artist ? `"${referenceArtistName(artist)}"` : ""}`).catch(() => null);
-    if (!matchesSongArticle(article,title,artist)) return curated;
+    const saved = savedSongResearch(`story:${key}`);
+    let article = await fetchWikipediaTitleSummary(String(title).replace(/[’‘]/g,"'")).catch(() => null);
+    if (!matchesSongArticle(article,title,artist)) {
+      const params = new URLSearchParams({action:"query",generator:"search",gsrsearch:`intitle:"${title}" ${artist ? `"${referenceArtistName(artist)}"` : "song"}`,gsrlimit:"5",prop:"extracts|info|pageprops",exintro:"1",exlimit:"max",explaintext:"1",inprop:"url",format:"json",origin:"*"});
+      const results = await fetchWikipediaData(params).catch(() => null);
+      article = Object.values(results?.query?.pages || {}).find(candidate => matchesSongArticle(candidate,title,artist));
+    }
+    if (!matchesSongArticle(article,title,artist)) return saved || curated;
     const fullExtract = await fetchWikipediaArticleText(article.pageid).catch(() => "");
-    return enrichSongStory({...article,originalReleaseYear:curated?.originalReleaseYear || ""},fullExtract);
-  })());
+    if (!fullExtract && saved?.fullExtract) return saved;
+    return savedSongResearch(`story:${key}`,enrichSongStory({...article,originalReleaseYear:curated?.originalReleaseYear || ""},fullExtract));
+  })().then(value => {if (!value || (!value.offlineReady && !value.fullExtract)) songStoryCache.delete(key);return value;},error => {songStoryCache.delete(key);throw error;}));
   return songStoryCache.get(key);
 }
 
@@ -1309,7 +1338,11 @@ function fetchSongTheory(title,artist) {
     if (!article?.pageid) return null;
     const fullExtract = article.fullExtract || await fetchWikipediaArticleText(article.pageid);
     return songTheoryFromArticle({...article,fullExtract},title,artist);
-  })().catch(() => null));
+  })().catch(() => null).then(value => {
+    if (value) return savedSongResearch(`theory:${key}`,value);
+    songTheoryCache.delete(key);
+    return savedSongResearch(`theory:${key}`);
+  }));
   if (songTheoryCache.size > 100) songTheoryCache.delete(songTheoryCache.keys().next().value);
   return songTheoryCache.get(key);
 }
@@ -1318,6 +1351,7 @@ function tuesdaysGoneReference(title,artist) {
   if (canonicalTitle(title) !== "tuesday s gone" || (artist && songArtistKey(artist) !== "lynyrd skynyrd")) return null;
   const story = "https://en.wikipedia.org/wiki/Tuesday%27s_Gone";
   const chart = "https://www.arvadaguitar.com/resources/PDFs/Tuesdays%20Gone.pdf";
+  const notation = "https://api.musicnotes.com/sheetmusic/lynyrd-skynyrd/tuesdays-gone/MN0302641";
   return {
     title:"Tuesday’s Gone",artist:"Lynyrd Skynyrd",originalReleaseYear:"1973",offlineReady:true,fullurl:story,
     extract:[
@@ -1325,13 +1359,17 @@ function tuesdaysGoneReference(title,artist) {
       "The studio arrangement has an unusual lineup: Robert Nix plays drums, while producer Al Kooper supplies bass, backing vocals and Mellotron under the name Roosevelt Gook. The orchestral color is Mellotron, rather than a live string section. Gary Rossington plays lead guitar, Ed King adds guitar fills, and Billy Powell plays piano.",
       "Reading the lyric: the train journey frames a separation, with the narrator leaving home and trying to continue after losing Tuesday. That is an interpretation of the song’s narrative, not a claim about a specific real-life woman."
     ].join("\n\n"),
+    storySections:[
+      {title:"Why Robert Nix is on the drums",text:"In his 2008 interview with Luc Brunot, Nix confirms that Ronnie Van Zant and Al Kooper personally asked him to play on Tuesday’s Gone. He also recalls Van Zant calling it one of his favorite Skynyrd recordings. This is a firsthand account from the drummer, rather than an inference from the band’s usual lineup.",sourceUrl:"https://www.sweethomemusic.fr/Interviews/NixUS.php",sourceLabel:"Robert Nix interview · Bands Of Dixie"},
+      {title:"The departure in the lyric",text:"Bill Janovitz’s AllMusic reading emphasizes the tension between emotional loss and escape: the narrator responds to a failed relationship by leaving, while imagining another attempt at life when the journey ends. The train is both a means of departure and the setting for his resolve to carry on.",sourceUrl:"https://www.allmusic.com/song/tuesdays-gone-mt0003909665",sourceLabel:"Bill Janovitz · AllMusic"}
+    ],
     theory:{
       points:[
         "Verses alternate with the title refrain, with instrumental passages and a solo extending the form. The returning refrain gives the long arrangement a familiar point of arrival.",
         "The chart centers on A major: the verse moves A–E–F♯m–D (I–V–vi–IV), then A–E–D. The refrain introduces G in A–G–D: a borrowed flat-seven chord. Listen for that change from the verse’s F♯ minor to the refrain’s G major.",
-        "",
+        "The published piano arrangement uses 4/4: four quarter-note beats to a bar. Count a steady four beneath the sustained vocal and instrumental phrases. Its marking of Slowly (quarter note = 50) belongs to that arrangement; it is not a measured tempo for the original master.",
         "Piano, lead-guitar lines and Mellotron give the recording distinct layers. Listen separately for Powell’s piano, Rossington’s lead and the sustained orchestral background, instead of treating them as one guitar texture."
-      ],pointSources:[chart,chart,"",story],sourceUrl:chart,
+      ],pointSources:[chart,chart,notation,story],sourceUrl:chart,
       note:"Harmonic interpretation of the linked chord chart; instrumentation from the recording history. Applies to the original studio arrangement, not every cover or live take.",
       listeningPrompts:[
         {title:"Hear the refrain change color",text:"Compare the verse’s A–E–F♯m–D with the refrain’s A–G–D. The G natural sits outside A major and gives the refrain a different harmonic pull.",sourceUrl:chart},
@@ -1551,7 +1589,7 @@ async function fetchWikipediaArticleText(pageId) {
   if (!pageId) return "";
   try {
     const params = new URLSearchParams({action:"query",pageids:String(pageId),prop:"extracts",explaintext:"1",format:"json",origin:"*"});
-    const data = await fetchJson(`https://en.wikipedia.org/w/api.php?${params}`,10000);
+    const data = await fetchWikipediaData(params);
     return data.query?.pages?.[pageId]?.extract || "";
   } catch (_) { return ""; }
 }
@@ -1903,7 +1941,8 @@ async function loadSongIntelligence(query,runId,context = {}) {
       const confidence = status.querySelector(".source-confidence");
       if (confidence) {const wasOpen = confidence.open;replaceReportHtml(confidence,sourceConfidenceHtml({sourceUrl,story:sourcedOverview,theory,performers,owned:completeOwned}),true);status.querySelector(".source-confidence").open = wasOpen;}
       if (!sourcedOverview) status.querySelector(".context-panel p:not(.eyebrow)").textContent = researchedSongBiography(primary.title,primaryArtist,firstDate,artistVersions,completeGroups,completeOwned);
-      songReportCache.set(cacheKey,status.innerHTML);
+      // Do not turn an incomplete research result into a permanent session cache hit.
+      if (sourcedOverview && theory) songReportCache.set(cacheKey,status.innerHTML);
       if (songReportCache.size > 20) songReportCache.delete(songReportCache.keys().next().value);
       const currentEntry = reportHistory[reportHistoryIndex];
       if (currentEntry?.scope === "Song") currentEntry.html = els.reportContent.innerHTML;
@@ -2923,7 +2962,7 @@ els.report.addEventListener("click", async (event) => {
     return;
   }
   const songRefresh = event.target.closest("[data-song-refresh]");
-  if (songRefresh) { const entry = reportHistory[reportHistoryIndex]; renderSongReport(entry?.query || els.query.value.trim(),false,entry?.context || {}); return; }
+  if (songRefresh) { const entry = reportHistory[reportHistoryIndex]; songReportCache.clear(); songStoryCache.clear(); songTheoryCache.clear(); renderSongReport(entry?.query || els.query.value.trim(),false,entry?.context || {}); return; }
   const unownedAlbumButton = event.target.closest("[data-unowned-album]");
   if (unownedAlbumButton) {
     cacheCurrentReportState();

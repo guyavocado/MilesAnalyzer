@@ -33,6 +33,8 @@ Notes, favorite versions and favorite discoveries stay in this browser's local s
 
 ## Reference performance
 
+Song research checks up to five matching article candidates and uses a same-origin Wikipedia function if a direct request fails. Successful stories and musical details are retained in browser storage (up to 40 entries) for retrieval during outages. Failed results are not retained in the session cache, and incomplete reports remain eligible for another lookup. Tuesday’s Gone includes bundled research with a drummer interview, lyric commentary, chord interpretation and a linked notation reference, independent of live article availability.
+
 The main song report renders before exhaustive release research finishes. Release panels update independently, preserving notes and controls. Successful reference JSON responses are cached for an hour in the page, with simultaneous requests coalesced; failed requests are retryable. The MusicBrainz proxy keeps a bounded warm-instance cache and coalesces requests, while Netlify's durable CDN cache is configured to vary by the `path` query parameter. These changes preserve the full release lookup and upstream pacing. Live timing and CDN behavior must be verified after deployment.
 
 ## Miles menu
