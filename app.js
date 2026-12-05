@@ -124,8 +124,8 @@ function initMilesMenu() {
   });
   $("#plex-connect").addEventListener("click", async () => {
     $("#plex-connect").disabled = true;
-    try { const records = await readLibrary(); if (records.length) loadRecords(records,false); else await preloadLibrary(); }
-    catch (_) { await preloadLibrary(); }
+    try { const records = await readLibrary(); if (records.length) loadRecords(records,false); else els.file.click(); }
+    catch (_) { els.file.click(); }
     refreshCollectionControls();
   });
   $("#plex-disconnect").addEventListener("click", () => {
@@ -276,6 +276,7 @@ function loadRecords(records, persist = true) {
   library = records.map(normalizeRow).filter((item) => item.artist || item.album);
   if (!library.length) throw new Error("No album records were found in that file.");
   localStorage.removeItem("miles-collection-disconnected");
+  if (persist) localStorage.removeItem('miles-demo-selected');
   songReportCache.clear();
   renderStats();
   renderDiscoveryControls();
@@ -447,11 +448,16 @@ function fetchJson(url, timeout = 60000) {
   if (referenceRequests.has(url)) return referenceRequests.get(url).then((data) => structuredClone(data));
   const request = (async () => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(),timeout);
+    const queuedRoute = url.startsWith('/api/musicbrainz') || url.startsWith('/.netlify/functions/');
+    const timer = setTimeout(() => controller.abort(),queuedRoute ? Math.max(timeout,310000) : timeout);
     try {
-      const response = await fetch(url,{headers:{Accept:"application/json"},signal:controller.signal});
-      if (!response.ok) throw new Error(`Reference request returned ${response.status}`);
-      const data = await response.json();
+      let data;
+      if (typeof MilesShared !== 'undefined' && queuedRoute) data = await MilesShared.read(url,controller.signal);
+      else {
+        const response = await fetch(url,{headers:{Accept:"application/json"},signal:controller.signal});
+        if (!response.ok) throw new Error(`Reference request returned ${response.status}`);
+        data = await response.json();
+      }
       referenceJsonCache.set(url,{data:structuredClone(data),savedAt:Date.now()});
       if (referenceJsonCache.size > 200) referenceJsonCache.delete(referenceJsonCache.keys().next().value);
       return data;
@@ -1161,6 +1167,7 @@ async function fetchArtistArticle(reference) {
 }
 
 async function fetchWikipediaData(params) {
+  if (typeof MilesShared !== 'undefined' && (await MilesShared.ready).enabled) return fetchJson(`/.netlify/functions/wikipedia?${params}`);
   try {
     const data = await fetchJson(`https://en.wikipedia.org/w/api.php?${params}`,6000);
     if (data.error) throw new Error("Reference API error");
@@ -1957,7 +1964,7 @@ async function loadSongIntelligence(query,runId,context = {}) {
   }
 }
 
-function renderSongReport(query,addHistory = true,context = {}) {
+async function renderSongReport(query,addHistory = true,context = {}) {
   const runId = ++reportRunId;
   MilesSections.begin();
   MilesResearch.reset();
@@ -1974,6 +1981,13 @@ function renderSongReport(query,addHistory = true,context = {}) {
   MilesResearch.start(runId,"Song",{story:"Song Story",identity:"Recording Identity",music:"Musical Analysis",preview:"Audio Preview",credits:"Credits",artist:"Artist Biography",releases:"Album Releases & Collection Matches"});
   els.reportContent.innerHTML = `<div id="song-status"><div class="report-header"><p class="eyebrow">A SONG INTELLIGENCE REPORT</p><h2 class="report-title">${escapeHtml(query)}</h2><span class="verdict">Sourcing the story and matching recordings…</span></div><section class="report-panel context-panel"><p class="eyebrow">THE SONG STORY</p><h3>${escapeHtml(query)}</h3><p>Finding the sourced song biography…</p>${songPurchaseLinks(query,context.artist || "",context.album || "")}<p class="muted">Matching the artist for the Apple preview…</p>${songResourceLinks(query,context.artist || "")}</section>${songTheoryHtml(null,true)}${songOwnedAlbumsHtml(query)}<section class="report-panel"><h3>Album releases not owned</h3><p class="muted">Checking dated release groups…</p></section></div>`;
   els.report.scrollIntoView({behavior:"smooth",block:"start"});
+  if (typeof MilesShared !== 'undefined' && (await MilesShared.ready).enabled) {
+    if (runId===reportRunId) {
+      MilesResearch.start(runId,"Song",{story:"Song Story",identity:"Recording Identity",music:"Musical Analysis",preview:"Audio Preview",credits:"Credits",releases:"Album Releases & Collection Matches"});
+      loadSharedSongReport(query,runId,context);
+    }
+    return;
+  }
   fetchSongStory(query,context.artist || "").then((article) => {
     const story = runId === reportRunId ? $("#song-status .context-panel") : null;
     if (story && article) {
@@ -3057,14 +3071,16 @@ els.forget.addEventListener("click", async () => {
 
 async function preloadLibrary() {
   const generation = ++libraryLoadGeneration;
-  setMessage("Loading your Plex library…");
+  setMessage("Loading the demo collection…");
   try {
     const response = await fetch("reference-data/Plex-Music-Library.csv", { cache: "no-cache" });
     if (!response.ok) throw new Error(`Metadata snapshot returned ${response.status}.`);
     const records = parseCsv(await response.text());
     if (generation !== libraryLoadGeneration) return;
     loadRecords(records, false);
-    setMessage(`Preloaded ${library.length.toLocaleString()} albums from your Plex metadata snapshot.`);
+    localStorage.setItem('miles-demo-selected','true');
+    els.status.textContent = `Demo · ${library.length.toLocaleString()} albums`;
+    setMessage(`Exploring the demo collection. Import your own CSV or JSON to analyze your library; personal data stays in this browser.`);
   } catch (error) {
     setMessage("The preloaded snapshot could not be opened. You can still select a CSV or JSON below.", true);
   }
@@ -3075,4 +3091,11 @@ renderWishlist();
 initListeningTools();
 initMilesMenu();
 refreshCollectionControls();
-if (localStorage.getItem("miles-collection-disconnected") !== "true") preloadLibrary();
+document.querySelector('#load-demo').addEventListener('click',preloadLibrary);
+if (localStorage.getItem("miles-collection-disconnected") !== "true") {
+  readLibrary().then(records=>{
+    if (records.length) loadRecords(records,false);
+    else if(localStorage.getItem('miles-demo-selected')==='true') preloadLibrary();
+    else setMessage('Import your collection or choose the demo. Song research works without a library.');
+  }).catch(()=>setMessage('Choose a collection file or explore the demo.'));
+}

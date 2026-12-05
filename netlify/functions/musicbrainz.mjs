@@ -1,3 +1,6 @@
+import {configured} from '../../server/database.mjs';
+import {musicbrainzRequest} from '../../server/requests.mjs';
+import {resourceResponse,response} from '../../server/resource-api.mjs';
 const ALLOWED_PATH = /^\/ws\/2\/(artist|release-group|release|recording|work)(\/[0-9a-f-]{36})?\/?\?/i;
 const MIN_INTERVAL_MS = 1050;
 const MAX_ATTEMPTS = 6;
@@ -52,6 +55,10 @@ async function requestMusicBrainz(path) {
 }
 
 export const handler = async (event) => {
+  if(configured()) {
+    try {return await resourceResponse(event,'musicbrainz',musicbrainzRequest(event.queryStringParameters?.path));}
+    catch (_) {return response(400,{error:'Unsupported MusicBrainz request'});}
+  }
   const path = event.queryStringParameters?.path || "";
   if (!ALLOWED_PATH.test(path)) {
     return { statusCode: 400, body: JSON.stringify({ error: "Unsupported MusicBrainz request" }) };

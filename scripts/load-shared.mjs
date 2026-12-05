@@ -1,0 +1,27 @@
+import {mkdir,writeFile} from 'node:fs/promises';
+import {setDefaultAutoSelectFamilyAttemptTimeout} from 'node:net';
+setDefaultAutoSelectFamilyAttemptTimeout(2000);
+const origin=process.argv[2],concurrency=Number(process.argv[3]||1000),rounds=Number(process.argv[4]||3);
+if(!/^https:\/\/[a-z0-9-]+--miles-analyzer\.netlify\.app$/.test(origin||''))throw Error('Load tests require a Miles staging URL');
+if(!Number.isInteger(concurrency)||concurrency<1||concurrency>1000||!Number.isInteger(rounds)||rounds<1||rounds>10)throw Error('Invalid load bounds');
+const url=origin+'/.netlify/functions/song-report?title=Sweet%20Caroline';
+const warm=await fetch(url);if(warm.status!==200||!(await warm.json()).recording)throw Error('Warm the report first; this test must not fan out upstream requests');
+const timings=[],statuses={},errors=[];let cacheHits=0;
+const started=performance.now();
+await Promise.all(Array.from({length:concurrency},async()=>{
+  for(let i=0;i<rounds;i++){
+    const start=performance.now();
+    try {
+      const r=await fetch(url,{signal:AbortSignal.timeout(30000)}),body=await r.json();
+      statuses[r.status]=(statuses[r.status]||0)+1;
+      if(r.headers.get('cache-status')?.includes('hit'))cacheHits++;
+      if(r.status!==200||body.artist!=='Neil Diamond')errors.push(`Invalid report: ${r.status}`);
+    }catch(error){errors.push(`${error.name}:${error.cause?.code||error.message}`);}
+    timings.push(performance.now()-start);
+  }
+}));
+timings.sort((a,b)=>a-b);
+const durationMs=performance.now()-started;
+const result={at:new Date().toISOString(),origin,workload:'cached Sweet Caroline report; one load generator',concurrency,rounds,requests:timings.length,durationMs:Math.round(durationMs),requestsPerSecond:Math.round(timings.length/(durationMs/1000)),p50Ms:Math.round(timings[Math.floor(timings.length*.50)]),p95Ms:Math.round(timings[Math.floor(timings.length*.95)]),p99Ms:Math.round(timings[Math.floor(timings.length*.99)]),statuses,cacheHits,errors:errors.length,errorExamples:errors.slice(0,5)};
+await mkdir('load-results',{recursive:true});await writeFile(`load-results/cached-burst-${Date.now()}.json`,JSON.stringify(result,null,2));
+console.log(JSON.stringify(result,null,2));if(errors.length)process.exitCode=1;

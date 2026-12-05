@@ -1,0 +1,13 @@
+{
+  "name": "miles-analyzer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/backend.test.mjs tests/shared-ui.test.mjs && node tests/song-report.cjs && node tests/wikipedia-proxy.mjs && node tests/regression.cjs",
+    "test:database": "node --test tests/database.test.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.14",
+    "jsdom": "26.1.0"
+  }
+}

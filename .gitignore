@@ -1,1 +1,8 @@
 reference-data/Plex-Music-Library.csv
+node_modules/
+dist/
+.netlify/
+.env
+.env.*
+!.env.example
+load-results/

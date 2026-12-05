@@ -73,13 +73,14 @@
           </div>
           <span id="library-status" class="status-pill">No library loaded</span>
         </div>
-        <p class="muted">Miles currently uses your Plex metadata snapshot. Load a newer export or reconnect your saved collection here.</p>
+        <p class="muted">Import your Plex metadata snapshot or explore the demo collection. Your imported library, notes and wishlist stay in this browser.</p>
         <div id="collection-stats" class="stats" aria-label="Collection statistics"></div>
         <p id="plex-state" class="muted" role="status"></p>
         <div class="button-row"><button id="plex-connect" class="button secondary" type="button">Connect Plex snapshot</button><button id="plex-disconnect" class="button ghost" type="button">Disconnect collection</button>
           <label class="button primary" for="library-file">Load a newer CSV / JSON</label>
           <input id="library-file" type="file" accept=".csv,.json,application/json,text/csv" hidden />
           <button id="load-last" class="button secondary" type="button">Use my last library</button>
+          <button id="load-demo" class="button secondary" type="button">Explore demo collection</button>
           <button id="forget-library" class="button ghost" type="button">Forget saved copy</button>
         </div>
         <p id="import-message" class="message" role="status" aria-live="polite"></p>
@@ -127,6 +128,8 @@
     <script src="./instrument-catalog.js?v=20261022" defer></script>
     <script src="./guitar-guide.js?v=20261022-guitar" defer></script>
     <script src="./composer.js?v=20261022" defer></script>
-    <script src="./app.js?v=20261205-research" defer></script>
+    <script src="./research-client.js?v=20261205-shared" defer></script>
+    <script src="./shared-song-report.js?v=20261205-shared" defer></script>
+    <script src="./app.js?v=20261205-shared" defer></script>
   </body>
 </html>

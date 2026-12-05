@@ -1,0 +1,52 @@
+import {PGlite} from '@electric-sql/pglite';
+import {readFile} from 'node:fs/promises';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+const db=new PGlite();
+await db.exec(await readFile(new URL('../db/schema.sql',import.meta.url),'utf8'));
+const sql=async(text,args=[]) => (await db.query(text,args)).rows;
+const enqueue=async(key,client=null)=>(await sql('select miles.enqueue($1,$2,$3::jsonb,$4) result',[key,'musicbrainz','{"path":"/ws/2/recording/?query=test"}',client]))[0].result;
+const token='11111111-1111-4111-8111-111111111111';
+test('1000 duplicate admissions create one durable job',async()=>{
+  await Promise.all(Array.from({length:1000},()=>enqueue('popular')));
+  assert.equal((await sql('select count(*)::int n from miles.jobs'))[0].n,1);
+});
+test('provider gate, lease fencing, stale success preservation and recovery',async()=>{
+  const first=(await sql('select miles.claim($1,$2::uuid) job',['musicbrainz',token]))[0].job;
+  assert.equal(first.key,'popular');
+  assert.equal((await sql('select miles.claim($1,$2::uuid) job',['musicbrainz','22222222-2222-4222-8222-222222222222']))[0].job,null);
+  assert.equal((await sql('select miles.finish($1,$2::uuid,$3::jsonb,null,0) ok',['popular','22222222-2222-4222-8222-222222222222','{}']))[0].ok,false);
+  await sql('select miles.finish($1,$2::uuid,$3::jsonb,null,0)',['popular',token,'{"title":"Saved"}']);
+  assert.equal((await enqueue('popular')).state,'ready');
+  await sql("update miles.resources set expires_at=now()-interval '1 day' where key='popular'");
+  assert.equal((await enqueue('popular')).body.title,'Saved');
+  await sql("update miles.provider_gates set next_at=now()-interval '1 second'");
+  await sql('select miles.claim($1,$2::uuid)',['musicbrainz',token]);
+  await sql("update miles.jobs set lease_until=now()-interval '1 second' where key='popular'");
+  await sql("update miles.provider_gates set lease_until=now()-interval '1 second',next_at=now()-interval '1 second'");
+  const recovered=(await sql('select miles.claim($1,$2::uuid) job',['musicbrainz','33333333-3333-4333-8333-333333333333']))[0].job;
+  assert.equal(recovered.key,'popular');
+  assert.equal((await sql('select miles.finish($1,$2::uuid,$3::jsonb,null,0) ok',['popular',token,'{}']))[0].ok,false);
+  await sql('select miles.finish($1,$2::uuid,null,$3,120)',['popular',recovered.token,'upstream_429']);
+  assert.equal((await sql("select body from miles.resources where key='popular'"))[0].body.title,'Saved');
+});
+test('new-job quota and public-role isolation',async()=>{
+  for(let i=0;i<60;i++) assert.equal((await enqueue('q'+i,'client-a')).state,'queued');
+  assert.equal((await enqueue('over-limit','client-a')).state,'limited');
+  await db.exec('create role untrusted; set role untrusted;');
+  await assert.rejects(sql('select * from miles.resources'),/permission denied/);
+  await assert.rejects(enqueue('intruder'),/permission denied/);
+  await db.exec('reset role;');
+});
+test('gateway requires both privileged role and valid backend credential',async()=>{
+  await db.exec('create role anon; create role authenticated; create role service_role bypassrls;');
+  await db.exec(await readFile(new URL('../db/gateway.sql',import.meta.url),'utf8'));
+  await db.exec("insert into miles.backend_tokens(hash) values(encode(sha256(convert_to('test-only-token','UTF8')),'hex'));");
+  await db.exec('set role anon;');
+  await assert.rejects(sql("select public.miles_backend('test-only-token','metrics')"),/permission denied/);
+  await db.exec('reset role; set role service_role;');
+  await assert.rejects(sql("select public.miles_backend('wrong','metrics')"),/Invalid backend credential/);
+  assert((await sql("select public.miles_backend('test-only-token','metrics') result"))[0].result.resources>0);
+  await db.exec('reset role;');
+});
+test.after(()=>db.close());
