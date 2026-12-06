@@ -30,4 +30,12 @@ Local regression, DOM rendering, quota, lease-recovery and gateway authorization
 
 The cached burst on the preceding staging build used 1,000 concurrent clients, three requests each, from one Windows load generator. It completed 2,642 HTTP 200 responses, all CDN hits, with 358 connection errors/timeouts. Total duration was 33.959 seconds; latency including failed attempts was p50 153 ms, p95 9,407 ms and p99 30,015 ms. Subsequent single requests from that machine also timed out, while the Netlify control API and database remained reachable. The cause is unresolved; this is a failed capacity check, not proof of a server or client bottleneck.
 
-Shared research remains enabled only for deploy previews. Repeat ordinary endpoint checks, then a distributed load test with an explicit hosting limit review before enabling production. No paid service upgrades have been made.
+## Follow-up validation on December 6, 2026 UTC
+
+Independent hosted tests identified empty HTTP 429 responses during the single-IP burst. Distributing the traffic across ten synchronized runners avoided that rate-limit failure; the raw-fetch run then recorded 14 transient connection errors out of 3,000 requests. Local access recovered without DNS or firewall changes. Automated edge protections remain enabled.
+
+The browser now retries transient connection failures and HTTP 429/502/503/504 responses with bounded backoff. Polling retains its durable job ID during a connection interruption. Cancellation still stops immediately. Tests cover recovery, cancellation and rejection of arbitrary polling URLs.
+
+The distributed test using that exact browser implementation passed: 1,000 virtual clients, a measured peak of 1,000 requests in flight, 3,000 completed report requests, zero final failures, seven recovered transport errors, p50 187 ms, p95 489 ms and p99 652 ms. All successful responses were CDN hits. Total burst duration was 2.258 seconds. The raw attempts and retries are reported separately, not hidden. Evidence: validation/cached-capacity-20261206.json and https://github.com/guyavocado/MilesAnalyzer/actions/runs/47587777808.
+
+This validates a cached-report burst with browser recovery, not 1,000 simultaneous uncached MusicBrainz lookups or sustained production traffic. No paid service upgrades have been made. Production uses the tested shared-research flag and recovery implementation; verify releases with scripts/verify-release.mjs.
