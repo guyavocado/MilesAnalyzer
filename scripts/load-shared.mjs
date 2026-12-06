@@ -8,12 +8,19 @@ if(!Number.isInteger(concurrency)||concurrency<1||concurrency>1000||!Number.isIn
 const url=origin+'/.netlify/functions/song-report?title=Sweet%20Caroline';
 const addresses=await lookup(new URL(origin).hostname,{all:true});
 console.log(JSON.stringify({phase:'connectivity',platform:process.platform,node:process.version,addresses}));
+const barrier=Number(process.env.MILES_LOAD_START||0);
+if(barrier>Date.now()+180000)throw Error('Load barrier exceeds three minutes');
+if(barrier>Date.now()+10000)await new Promise(resolve=>setTimeout(resolve,barrier-Date.now()-10000));
 const warm=await fetch(url,{signal:AbortSignal.timeout(30000)});if(warm.status!==200||!(await warm.json()).recording)throw Error('Warm the report first; this test must not fan out upstream requests');
 const timings=[],statuses={},errors=[];let cacheHits=0,active=0,peakActive=0;
+if(barrier&&Date.now()>barrier)throw Error('Missed synchronized load start');
+if(barrier>Date.now())await new Promise(resolve=>setTimeout(resolve,barrier-Date.now()));
+const intervals=[],startedAt=Date.now();
 const started=performance.now();
 await Promise.all(Array.from({length:concurrency},async()=>{
   for(let i=0;i<rounds;i++){
     const start=performance.now();
+    const enteredAt=Date.now();
     peakActive=Math.max(peakActive,++active);
     try {
       const r=await fetch(url,{signal:AbortSignal.timeout(30000)});
@@ -24,12 +31,13 @@ await Promise.all(Array.from({length:concurrency},async()=>{
       let body;try{body=JSON.parse(text);}catch{errors.push(`Invalid JSON; status=${r.status}; bytes=${text.length}; content-type=${r.headers.get('content-type')}; request-id=${r.headers.get('x-nf-request-id')}`);continue;}
       if(r.status!==200||body.artist!=='Neil Diamond')errors.push(`Invalid report: ${r.status}`);
     }catch(error){errors.push(`${error.name}:${error.cause?.code||error.message}`);}
-    finally {active--;timings.push(performance.now()-start);}
+    finally {active--;timings.push(performance.now()-start);intervals.push([enteredAt,Date.now()]);}
   }
 }));
 timings.sort((a,b)=>a-b);
 const durationMs=performance.now()-started;
 const result={at:new Date().toISOString(),origin,workload:'cached Sweet Caroline report; one load generator',concurrency,rounds,requests:timings.length,durationMs:Math.round(durationMs),requestsPerSecond:Math.round(timings.length/(durationMs/1000)),p50Ms:Math.round(timings[Math.floor(timings.length*.50)]),p95Ms:Math.round(timings[Math.floor(timings.length*.95)]),p99Ms:Math.round(timings[Math.floor(timings.length*.99)]),statuses,cacheHits,errors:errors.length,errorExamples:errors.slice(0,5)};
-Object.assign(result,{peakActive,platform:process.platform,node:process.version,addresses,retries:0});
+Object.assign(result,{peakActive,platform:process.platform,node:process.version,addresses,retries:0,startedAt,endedAt:Date.now(),shard:process.env.MILES_LOAD_SHARD||'single'});
 await mkdir('load-results',{recursive:true});await writeFile(`load-results/cached-burst-${Date.now()}.json`,JSON.stringify(result,null,2));
 console.log(JSON.stringify(result,null,2));if(errors.length)process.exitCode=1;
+await writeFile('load-results/intervals.json',JSON.stringify(intervals));

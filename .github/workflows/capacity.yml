@@ -9,12 +9,27 @@ permissions:
 concurrency:
   group: miles-capacity
   cancel-in-progress: false
+env:
+  MILES_TEST_ORIGIN: https://6b14a5fb6609d7bc38c547f7--miles-analyzer.netlify.app
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      start: ${{ steps.barrier.outputs.start }}
+    steps:
+      - id: barrier
+        run: echo "start=$(($(date +%s) * 1000 + 120000))" >> "$GITHUB_OUTPUT"
   cached-capacity:
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
-      MILES_TEST_ORIGIN: https://6b14a38a71f043408ff33c39--miles-analyzer.netlify.app
+      MILES_LOAD_START: ${{ needs.prepare.outputs.start }}
+      MILES_LOAD_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,10 +37,29 @@ jobs:
           node-version: '24'
       - name: Check normal connectivity and report identity
         run: node scripts/check-shared-live.mjs "$MILES_TEST_ORIGIN"
-      - name: One thousand concurrent clients, three requests each, no retries
-        run: node scripts/load-shared.mjs "$MILES_TEST_ORIGIN" 1000 3
+      - name: Synchronized 100 clients per runner, 1000 total, no retries
+        run: node scripts/load-shared.mjs "$MILES_TEST_ORIGIN" 100 3
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: miles-capacity-results
+          name: miles-capacity-${{ matrix.shard }}
           path: load-results/
+  aggregate:
+    needs: cached-capacity
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: miles-capacity-*
+          path: load-results/distributed
+      - run: node scripts/aggregate-load.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miles-capacity-summary
+          path: load-results/distributed-summary.json
