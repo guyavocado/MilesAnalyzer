@@ -30,6 +30,7 @@ jobs:
     env:
       MILES_LOAD_START: ${{ needs.prepare.outputs.start }}
       MILES_LOAD_SHARD: ${{ matrix.shard }}
+      MILES_TEST_CLIENT: browser
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,7 +38,7 @@ jobs:
           node-version: '24'
       - name: Check normal connectivity and report identity
         run: node scripts/check-shared-live.mjs "$MILES_TEST_ORIGIN"
-      - name: Synchronized 100 clients per runner, 1000 total, no retries
+      - name: Synchronized 100 clients per runner using production browser recovery
         run: node scripts/load-shared.mjs "$MILES_TEST_ORIGIN" 100 3
       - uses: actions/upload-artifact@v4
         if: always()

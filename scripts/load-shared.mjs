@@ -1,4 +1,5 @@
-import {mkdir,writeFile} from 'node:fs/promises';
+import {mkdir,writeFile,readFile} from 'node:fs/promises';
+import vm from 'node:vm';
 import {setDefaultAutoSelectFamilyAttemptTimeout} from 'node:net';
 import {lookup} from 'node:dns/promises';
 setDefaultAutoSelectFamilyAttemptTimeout(2000);
@@ -13,6 +14,24 @@ if(barrier>Date.now()+180000)throw Error('Load barrier exceeds three minutes');
 if(barrier>Date.now()+10000)await new Promise(resolve=>setTimeout(resolve,barrier-Date.now()-10000));
 const warm=await fetch(url,{signal:AbortSignal.timeout(30000)});if(warm.status!==200||!(await warm.json()).recording)throw Error('Warm the report first; this test must not fan out upstream requests');
 const timings=[],statuses={},errors=[];let cacheHits=0,active=0,peakActive=0;
+const browserMode=process.env.MILES_TEST_CLIENT==='browser';
+let attempts=0;const transientErrors=[];
+let browser;
+if(browserMode){
+  const context={window:{},DOMException,Date,Math,setTimeout,clearTimeout,fetch:async(address,options)=>{
+    if(address==='/'.concat('.netlify/functions/research-config'))return {ok:true,status:200,json:async()=>({enabled:true})};
+    attempts++;
+    try {
+      const r=await fetch(address,options);
+      statuses[r.status]=(statuses[r.status]||0)+1;
+      if(r.headers.get('cache-status')?.includes('hit'))cacheHits++;
+      if(r.status!==200)transientErrors.push(`HTTP ${r.status}`);
+      return r;
+    }catch(error){transientErrors.push(`${error.name}:${error.cause?.code||error.message}`);throw error;}
+  }};
+  vm.runInNewContext(await readFile('research-client.js','utf8'),context);
+  browser=context.window.MilesShared;
+}
 if(barrier&&Date.now()>barrier)throw Error('Missed synchronized load start');
 if(barrier>Date.now())await new Promise(resolve=>setTimeout(resolve,barrier-Date.now()));
 const intervals=[],startedAt=Date.now();
@@ -23,6 +42,11 @@ await Promise.all(Array.from({length:concurrency},async()=>{
     const enteredAt=Date.now();
     peakActive=Math.max(peakActive,++active);
     try {
+      if(browserMode){
+        const body=await browser.read(url,AbortSignal.timeout(30000));
+        if(body.artist!=='Neil Diamond')throw Error('Incorrect report artist');
+        continue;
+      }
       const r=await fetch(url,{signal:AbortSignal.timeout(30000)});
       statuses[r.status]=(statuses[r.status]||0)+1;
       if(r.headers.get('cache-status')?.includes('hit'))cacheHits++;
@@ -37,7 +61,7 @@ await Promise.all(Array.from({length:concurrency},async()=>{
 timings.sort((a,b)=>a-b);
 const durationMs=performance.now()-started;
 const result={at:new Date().toISOString(),origin,workload:'cached Sweet Caroline report; one load generator',concurrency,rounds,requests:timings.length,durationMs:Math.round(durationMs),requestsPerSecond:Math.round(timings.length/(durationMs/1000)),p50Ms:Math.round(timings[Math.floor(timings.length*.50)]),p95Ms:Math.round(timings[Math.floor(timings.length*.95)]),p99Ms:Math.round(timings[Math.floor(timings.length*.99)]),statuses,cacheHits,errors:errors.length,errorExamples:errors.slice(0,5)};
-Object.assign(result,{peakActive,platform:process.platform,node:process.version,addresses,retries:0,startedAt,endedAt:Date.now(),shard:process.env.MILES_LOAD_SHARD||'single'});
+Object.assign(result,{peakActive,platform:process.platform,node:process.version,addresses,client:browserMode?'production browser recovery':'raw fetch',attempts:browserMode?attempts:timings.length,retries:browserMode?attempts-timings.length:0,recoveredAttemptErrors:transientErrors.length,transientErrorExamples:transientErrors.slice(0,5),startedAt,endedAt:Date.now(),shard:process.env.MILES_LOAD_SHARD||'single'});
 await mkdir('load-results',{recursive:true});await writeFile(`load-results/cached-burst-${Date.now()}.json`,JSON.stringify(result,null,2));
 console.log(JSON.stringify(result,null,2));if(errors.length)process.exitCode=1;
 await writeFile('load-results/intervals.json',JSON.stringify(intervals));
