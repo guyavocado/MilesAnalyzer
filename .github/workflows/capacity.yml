@@ -1,0 +1,31 @@
+name: Miles capacity validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/capacity.yml', 'scripts/load-shared.mjs']
+permissions:
+  contents: read
+concurrency:
+  group: miles-capacity
+  cancel-in-progress: false
+jobs:
+  cached-capacity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      MILES_TEST_ORIGIN: https://6b14a38a71f043408ff33c39--miles-analyzer.netlify.app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check normal connectivity and report identity
+        run: node scripts/check-shared-live.mjs "$MILES_TEST_ORIGIN"
+      - name: One thousand concurrent clients, three requests each, no retries
+        run: node scripts/load-shared.mjs "$MILES_TEST_ORIGIN" 1000 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miles-capacity-results
+          path: load-results/
