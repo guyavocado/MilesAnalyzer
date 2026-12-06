@@ -16,13 +16,15 @@ await Promise.all(Array.from({length:concurrency},async()=>{
     const start=performance.now();
     peakActive=Math.max(peakActive,++active);
     try {
-      const r=await fetch(url,{signal:AbortSignal.timeout(30000)}),body=await r.json();
+      const r=await fetch(url,{signal:AbortSignal.timeout(30000)});
       statuses[r.status]=(statuses[r.status]||0)+1;
       if(r.headers.get('cache-status')?.includes('hit'))cacheHits++;
+      const text=await r.text();
+      if(r.status!==200){errors.push(`HTTP ${r.status}; bytes=${text.length}; retry-after=${r.headers.get('retry-after')}; request-id=${r.headers.get('x-nf-request-id')}`);continue;}
+      let body;try{body=JSON.parse(text);}catch{errors.push(`Invalid JSON; status=${r.status}; bytes=${text.length}; content-type=${r.headers.get('content-type')}; request-id=${r.headers.get('x-nf-request-id')}`);continue;}
       if(r.status!==200||body.artist!=='Neil Diamond')errors.push(`Invalid report: ${r.status}`);
     }catch(error){errors.push(`${error.name}:${error.cause?.code||error.message}`);}
-    finally {active--;}
-    timings.push(performance.now()-start);
+    finally {active--;timings.push(performance.now()-start);}
   }
 }));
 timings.sort((a,b)=>a-b);
